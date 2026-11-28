@@ -81,6 +81,14 @@ public class LedgerSetupCtrl implements SetupPage.WithoutExtra, Initializable {
 
 	@FXML
 	public void createWallet(ActionEvent e) {
+		if (walletName.getText().isBlank()) {
+			Utils.alert(Alert.AlertType.ERROR, Main.lang("walletNameRequired"));
+			return;
+		}
+		if (password.getText().isBlank()) {
+			Utils.alert(Alert.AlertType.ERROR, Main.lang("passwordRequired"));
+			return;
+		}
 		if (!emulator) ledgerFinder.stopScanning();
 		LedgerDevice ledgerDevice = emulator
 				? new SpeculosLedgerDevice(SystemProperties.ledgerEmulator().get(), SystemProperties.ledgerEmulatorPort().get(), 0x1011)
@@ -101,7 +109,7 @@ public class LedgerSetupCtrl implements SetupPage.WithoutExtra, Initializable {
 		LedgerPrompt.ExtPubKey prompt = new LedgerPrompt.ExtPubKey(ergoLedgerAppkit);
 		Utils.initDialog(prompt, Main.get().stage(), MoveStyle.FOLLOW_OWNER);
 		prompt.showForResult().ifPresent(parentExtPubKey -> {
-			Path path = Utils.fileChooserSave(Main.get().stage(), Main.lang("locationToSaveTo"), Main.programData().lastWalletDirectory.get(), walletName.getText() + "." + Wallet.FILE_EXTENSION, Wallet.extensionFilter());
+			Path path = Utils.fileChooserSave(Main.get().stage(), Main.lang("locationToSaveTo"), Utils.getLastWalletDir(), walletName.getText() + "." + Wallet.FILE_EXTENSION, Wallet.extensionFilter());
 			if (path == null) return;
 			char[] pass = password.getText().toCharArray();
 			LedgerKey key = LedgerKey.create(parentExtPubKey, ergoLedgerAppkit, pass, Wallet.F2_ENCRYPTION);

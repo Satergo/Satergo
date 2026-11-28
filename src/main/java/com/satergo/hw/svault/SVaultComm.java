@@ -3,6 +3,7 @@ package com.satergo.hw.svault;
 import com.satergo.Utils;
 import com.welie.blessed.*;
 import com.welie.blessed.BluetoothGattCharacteristic.WriteType;
+import javafx.application.Platform;
 import org.ergoplatform.sdk.wallet.secrets.ExtendedPublicKey;
 import org.ergoplatform.sdk.wallet.secrets.ExtendedPublicKeySerializer;
 import sigmastate.serialization.SigmaSerializer;
@@ -94,11 +95,18 @@ public class SVaultComm {
 			Task<?> task = Stream.of(Task.APP_INFO, Task.EXT_PUB_KEY, Task.SIGNATURES).filter(t -> t.chUuid.equals(characteristic.getUuid())).findAny().orElse(null);
 			if (status == BluetoothCommandStatus.COMMAND_SUCCESS) {
 				if (chunkedRead != null && chunkedRead.characteristic.equals(characteristic.getUuid())) {
+					if (value.length > chunkedRead.data.length - chunkedRead.offset) {
+						CompletableFuture<Void> future = chunkedRead.future;
+						chunkedRead = null;
+						future.completeExceptionally(new IOException("Chunked response exceeded declared length"));
+						return;
+					}
 					System.arraycopy(value, 0, chunkedRead.data, chunkedRead.offset, value.length);
 					chunkedRead.offset += value.length;
 					if (chunkedRead.offset == chunkedRead.data.length) {
-						chunkedRead.future.complete(null);
+						CompletableFuture<Void> future = chunkedRead.future;
 						chunkedRead = null;
+						future.complete(null);
 					}
 					return;
 				}
@@ -113,10 +121,13 @@ public class SVaultComm {
 						ptf.complete(ExtendedPublicKeySerializer.parse(SigmaSerializer.startReader(value, 0)));
 					} else if (task == Task.SIGNATURES) {
 						int length = in.readUnsignedShort();
-						if (length <= 510) {
+						int availableInPacket = value.length - 2;
+						if (length <= availableInPacket) {
 							var ptf = ptf(Task.SIGNATURES).orElseThrow();
 							pendingReads.remove(ptf);
-							ptf.complete(deserializeSignatures(in));
+							byte[] payload = new byte[length];
+							in.readFully(payload);
+							ptf.complete(deserializeSignatures(new DataInputStream(new ByteArrayInputStream(payload))));
 						} else {
 							ChunkedProcess cr = new ChunkedProcess();
 							cr.future = new CompletableFuture<>();
@@ -128,24 +139,37 @@ public class SVaultComm {
 									try {
 										ptf.complete(deserializeSignatures(new DataInputStream(new ByteArrayInputStream(cr.data))));
 									} catch (IOException e) {
-										throw new RuntimeException(e);
+										ptf.completeExceptionally(e);
 									}
 								}
 								return null;
 							});
 							cr.characteristic = Task.SIGNATURES.chUuid;
 							cr.data = new byte[length];
-							in.readFully(cr.data);
-							cr.offset = 510;
+							in.readFully(cr.data, 0, availableInPacket);
+							cr.offset = availableInPacket;
 							cr.perChunk = 512;
 							chunkedRead = cr;
 						}
 					}
-				} catch (IOException ignore) {
+				} catch (IOException e) {
+					if (task != null) {
+						ptf(task).ifPresent(ptf -> {
+							pendingReads.remove(ptf);
+							ptf.completeExceptionally(e);
+						});
+					}
 				}
 			} else {
-				if (task != null) {
-					ptf(task).orElseThrow().completeExceptionally(new IllegalStateException("Illegal status " + status));
+				if (chunkedRead != null && chunkedRead.characteristic.equals(characteristic.getUuid())) {
+					CompletableFuture<Void> future = chunkedRead.future;
+					chunkedRead = null;
+					future.completeExceptionally(new IllegalStateException("Illegal status " + status));
+				} else if (task != null) {
+					ptf(task).ifPresent(ptf -> {
+						pendingReads.remove(ptf);
+						ptf.completeExceptionally(new IllegalStateException("Illegal status " + status));
+					});
 				} else {
 					throw new IllegalStateException("Illegal state " + status);
 				}
@@ -156,21 +180,25 @@ public class SVaultComm {
 		public void onCharacteristicWrite(BluetoothPeripheral peripheral, byte[] value, BluetoothGattCharacteristic ch, BluetoothCommandStatus status) {
 			if (chunkedWrite != null && ch.getUuid().equals(chunkedWrite.characteristic)) {
 				if (status != BluetoothCommandStatus.COMMAND_SUCCESS) {
-					chunkedWrite.future.completeExceptionally(new IllegalStateException("Illegal status " + status));
+					CompletableFuture<Void> future = chunkedWrite.future;
+					chunkedWrite = null;
+					future.completeExceptionally(new IllegalStateException("Illegal status " + status));
 				} else {
 					int to = Math.min(chunkedWrite.data.length, chunkedWrite.offset + chunkedWrite.perChunk);
 					peripheral.writeCharacteristic(ch, Arrays.copyOfRange(chunkedWrite.data, chunkedWrite.offset, to), WriteType.WITHOUT_RESPONSE);
 					if (to == chunkedWrite.data.length) {
-						chunkedWrite.future.complete(null);
+						CompletableFuture<Void> future = chunkedWrite.future;
 						chunkedWrite = null;
+						future.complete(null);
 					} else {
 						chunkedWrite.offset += chunkedWrite.perChunk;
 					}
 				}
 			} else {
 				if (status != BluetoothCommandStatus.COMMAND_SUCCESS) {
-					Utils.alertUnexpectedException(new IllegalStateException("Failed to write"));
-					throw new IllegalStateException("Failed to write");
+					IllegalStateException ex = new IllegalStateException("Failed to write");
+					Platform.runLater(() -> Utils.alertUnexpectedException(ex));
+					throw ex;
 				}
 			}
 		}
@@ -211,8 +239,13 @@ public class SVaultComm {
 	public CompletableFuture<Void> sendSignRequest(byte[] txData, Collection<Integer> inputAddresses, Integer changeAddress) {
 		if (ptf(Task.SIGN_REQUEST).isPresent())
 			throw new IllegalStateException();
+		if (inputAddresses.size() > 0xFFFF)
+			throw new IllegalArgumentException("Too many input addresses: " + inputAddresses.size());
 		// The limit is 512 bytes, so we might need to do it in chunks.
-		ByteBuffer buffer = ByteBuffer.allocate(2 + inputAddresses.size() * 4 + 1 + (changeAddress != null ? 4 : 0) + txData.length)
+		int totalLength = 2 + inputAddresses.size() * 4 + 1 + (changeAddress != null ? 4 : 0) + txData.length;
+		if (totalLength > 0xFFFF)
+			throw new IllegalArgumentException("Sign request exceeds maximum length (65535 bytes): " + totalLength);
+		ByteBuffer buffer = ByteBuffer.allocate(totalLength)
 				.putShort((short) inputAddresses.size());
 		inputAddresses.forEach(buffer::putInt);
 		if (changeAddress != null) {

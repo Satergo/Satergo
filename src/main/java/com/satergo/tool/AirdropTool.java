@@ -1,6 +1,7 @@
 package com.satergo.tool;
 
 import com.satergo.*;
+import com.satergo.ergo.Balance;
 import com.satergo.ergo.ErgoInterface;
 import com.satergo.ergo.TokenBalance;
 import com.satergo.ergo.TokenSummary;
@@ -90,14 +91,14 @@ public class AirdropTool implements Tool {
 					summaryDialog.setTitle(Main.lang("tool.airdrop"));
 					summaryDialog.getDialogPane().setContent(new Label(Main.lang("summaryOfOutgoing") + "\n\n"
 							+ FormatNumber.ergExact(ErgoInterface.toFullErg(airdrop.ergToSpend)) + " ERG\n"
-							+ airdrop.tokensToSpend.stream().map(t -> t.name() + " (" + t.id() + "): " + t.fullAmount().toPlainString()).collect(Collectors.joining("\n"))));
+							+ airdrop.tokensToSpend.stream().map(t -> (t.name() == null ? Main.lang("unnamed_parentheses") : t.name()) + " (" + t.id() + "): " + t.fullAmount().toPlainString()).collect(Collectors.joining("\n"))));
 					ButtonType send = new ButtonType(Main.lang("send"), ButtonBar.ButtonData.OK_DONE);
 					summaryDialog.getDialogPane().getButtonTypes().addAll(send, ButtonType.CANCEL);
 					ButtonType t = summaryDialog.showForResult().orElse(null);
 					if (t != send) return null;
 					SignedTransaction tx = Utils.createErgoClient().execute(ctx -> {
 						try {
-							return Main.get().getWallet().key().sign(ctx, airdrop.unsignedTx, Main.get().getWallet().myAddresses.keySet(),null);
+							return Main.get().getWallet().key().sign(ctx, airdrop.unsignedTx, Main.get().getWallet().myAddresses.keySet(), 0);
 						} catch (WalletKey.Failure e) {
 							return null;
 						}
@@ -135,60 +136,148 @@ public class AirdropTool implements Tool {
 			HashMap<String, TokenSummary> tokenInfo = new HashMap<>();
 			HashMap<String, Long> tokensSpent = new HashMap<>();
 			ArrayList<OutBox> outBoxes = new ArrayList<>();
+			NetworkType networkType = Main.programData().nodeNetworkType.get();
+			Balance lastBalance = wallet.lastKnownBalance.get();
 			for (String line : lines) {
+				if (line.isBlank()) continue;
 				String[] parts = line.split(delimiter);
 				if (parts.length != 3) {
 					cf.completeExceptionally(new AirdropException(Main.lang("invalidAirdropFile")));
 					return null;
 				}
-				Address address = Address.create(parts[0]);
-				String token = parts[1];
-				// Only to check validity
-				ErgoId.create(token);
+				String addressStr = parts[0].strip();
+				String token = parts[1].strip();
+				String amountStr = parts[2].strip();
+				Address address;
+				try {
+					address = Address.create(addressStr);
+				} catch (RuntimeException ex) {
+					cf.completeExceptionally(new AirdropException(Main.lang("invalidAddress")));
+					return null;
+				}
+				if (address.isMainnet() && networkType != NetworkType.MAINNET) {
+					cf.completeExceptionally(new AirdropException(Main.lang("recipientIsAMainnetAddress")));
+					return null;
+				}
+				if (!address.isMainnet() && networkType != NetworkType.TESTNET) {
+					cf.completeExceptionally(new AirdropException(Main.lang("recipientIsATestnetAddress")));
+					return null;
+				}
+				try {
+					// Only to check validity
+					ErgoId.create(token);
+				} catch (RuntimeException ex) {
+					cf.completeExceptionally(new AirdropException(Main.lang("invalidAirdropFile")));
+					return null;
+				}
 				boolean isErg = token.equals(ErgoInterface.ERG_ID);
-				BigDecimal amount = new BigDecimal(parts[2]);
+				BigDecimal amount;
+				try {
+					amount = new BigDecimal(amountStr);
+				} catch (NumberFormatException ex) {
+					cf.completeExceptionally(new AirdropException(Main.lang("amountInvalid")));
+					return null;
+				}
+				if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+					cf.completeExceptionally(new AirdropException(Main.lang("amountInvalid")));
+					return null;
+				}
 				Output output = outputMap.computeIfAbsent(address, key -> new Output());
 				if (isErg) {
 					if (!ErgoInterface.hasValidNumberOfDecimals(amount)) {
 						cf.completeExceptionally(new AirdropException(Main.lang("amountHasTooManyDecimals")));
 						return null;
 					}
-					output.value = ErgoInterface.toNanoErg(amount);
-				} else {
-					TokenBalance tokenBalance = wallet.lastKnownBalance.get().confirmedTokens().stream().filter(tb -> tb.id().equals(token)).findAny().orElseThrow();
-					int tokenDecimals = tokenBalance.decimals();
-					if (Utils.getNumberOfDecimalPlaces(amount) > tokenDecimals) {
-						cf.completeExceptionally(new AirdropException(Main.lang("token_s_hasInvalidAmount").formatted(tokenBalance.name())));
+					try {
+						long nanoErg = ErgoInterface.toNanoErg(amount);
+						output.value = output.value == null ? nanoErg : Math.addExact(output.value, nanoErg);
+					} catch (ArithmeticException ex) {
+						cf.completeExceptionally(new AirdropException(Main.lang("amountInvalid")));
 						return null;
 					}
-					long longAmount = ErgoInterface.longTokenAmount(amount, tokenDecimals);
+				} else {
+					if (lastBalance == null) {
+						cf.completeExceptionally(new AirdropException(Main.lang("youDoNotHaveEnoughOf_s").formatted(token)));
+						return null;
+					}
+					TokenBalance tokenBalance = lastBalance.confirmedTokens().stream().filter(tb -> tb.id().equals(token)).findAny().orElse(null);
+					if (tokenBalance == null) {
+						cf.completeExceptionally(new AirdropException(Main.lang("youDoNotHaveEnoughOf_s").formatted(token)));
+						return null;
+					}
+					String displayName = tokenBalance.name() == null ? tokenBalance.id() : tokenBalance.name();
+					int tokenDecimals = tokenBalance.decimals();
+					if (Utils.getNumberOfDecimalPlaces(amount) > tokenDecimals) {
+						cf.completeExceptionally(new AirdropException(Main.lang("token_s_hasInvalidAmount").formatted(displayName)));
+						return null;
+					}
+					try {
+						long longAmount = ErgoInterface.longTokenAmount(amount, tokenDecimals);
+						tokensSpent.put(token, Math.addExact(tokensSpent.getOrDefault(token, 0L), longAmount));
+						output.tokens.put(token, Math.addExact(output.tokens.getOrDefault(token, 0L), longAmount));
+					} catch (ArithmeticException ex) {
+						cf.completeExceptionally(new AirdropException(Main.lang("token_s_hasInvalidAmount").formatted(displayName)));
+						return null;
+					}
 					tokenInfo.put(token, tokenBalance);
-					tokensSpent.put(token, tokensSpent.getOrDefault(token, 0L) + longAmount);
-					output.tokens.put(token, output.tokens.getOrDefault(token, 0L) + longAmount);
 				}
+			}
+			if (outputMap.isEmpty()) {
+				cf.completeExceptionally(new AirdropException(Main.lang("invalidAirdropFile")));
+				return null;
 			}
 			int index = 0;
 			for (Map.Entry<Address, Output> entry : outputMap.entrySet()) {
 				Address address = entry.getKey();
 				Output output = entry.getValue();
-				OutBoxBuilder builder = txBuilder.outBoxBuilder();
-				builder.contract(address.toErgoContract());
 				if (output.value == null && output.tokens.isEmpty()) {
 					cf.completeExceptionally(new IllegalStateException());
 					return null;
 				}
-				if (!output.tokens.isEmpty())
-					builder.tokens(Utils.foldErgoTokens(output.tokens.entrySet().stream().map(e -> new ErgoToken(e.getKey(), e.getValue()))).toArray(new ErgoToken[0]));
-				if (output.value == null)
-					outBoxes.add(ErgoInterface.buildWithMinimumBoxValue(builder, index));
-				else outBoxes.add(builder.value(output.value).build());
-				index++;
+				ErgoToken[] recipientTokens = output.tokens.isEmpty()
+						? new ErgoToken[0]
+						: Utils.foldErgoTokens(output.tokens.entrySet().stream().map(e -> new ErgoToken(e.getKey(), e.getValue()))).toArray(new ErgoToken[0]);
+				if (recipientTokens.length <= ErgoInterface.MAX_TOKENS_PER_BOX) {
+					OutBoxBuilder builder = txBuilder.outBoxBuilder().contract(address.toErgoContract());
+					if (recipientTokens.length > 0)
+						builder.tokens(recipientTokens);
+					if (output.value == null)
+						outBoxes.add(ErgoInterface.buildWithMinimumBoxValue(builder, index));
+					else outBoxes.add(builder.value(output.value).build());
+					index++;
+				} else if (output.value == null) {
+					for (int i = 0; i < recipientTokens.length; i += ErgoInterface.MAX_TOKENS_PER_BOX) {
+						ErgoToken[] chunk = Arrays.copyOfRange(recipientTokens, i, Math.min(i + ErgoInterface.MAX_TOKENS_PER_BOX, recipientTokens.length));
+						OutBoxBuilder builder = txBuilder.outBoxBuilder().contract(address.toErgoContract()).tokens(chunk);
+						outBoxes.add(ErgoInterface.buildWithMinimumBoxValue(builder, index++));
+					}
+				} else {
+					List<OutBox> splitBoxes = ErgoInterface.buildBoxesWithTokens(txBuilder, address, output.value, recipientTokens);
+					outBoxes.addAll(splitBoxes);
+					index += splitBoxes.size();
+				}
 			}
-			long ergSpent = outBoxes.stream().mapToLong(OutBox::getValue).sum();
+			long ergSpent = 0;
+			for (OutBox outBox : outBoxes) {
+				try {
+					ergSpent = Math.addExact(ergSpent, outBox.getValue());
+				} catch (ArithmeticException ex) {
+					cf.completeExceptionally(new AirdropException(Main.lang("amountInvalid")));
+					return null;
+				}
+			}
 			long fee = Parameters.MinFee;
+			long totalErgNeeded;
+			try {
+				totalErgNeeded = Math.addExact(ergSpent, fee);
+			} catch (ArithmeticException ex) {
+				cf.completeExceptionally(new AirdropException(Main.lang("amountInvalid")));
+				return null;
+			}
+			long ergSpentFinal = ergSpent;
 			List<ErgoToken> tokenList = tokensSpent.entrySet().stream().map(e -> new ErgoToken(e.getKey(), e.getValue())).toList();
 			new SimpleTask<>(() -> {
-				List<InputBox> inputBoxes = ErgoInterface.boxSelector(ctx, wallet.addressStream().toList(), ergSpent, tokenList, fee).loadTop();
+				List<InputBox> inputBoxes = ErgoInterface.boxSelector(ctx, wallet.addressStream().toList(), ergSpentFinal, tokenList, fee).loadTop();
 				return txBuilder
 						.addInputs(inputBoxes.toArray(new InputBox[0]))
 						.addOutputs(outBoxes.toArray(new OutBox[0]))
@@ -198,11 +287,14 @@ public class AirdropTool implements Tool {
 			}).onSuccess(unsignedTx -> {
 				cf.complete(new Airdrop(
 						unsignedTx,
-						ergSpent + fee,
+						totalErgNeeded,
 						tokensSpent.entrySet().stream().map(e -> new TokenBalance(e.getKey(), e.getValue(), tokenInfo.get(e.getKey()).decimals(), tokenInfo.get(e.getKey()).name())).toList()));
 			}).onFail(t -> {
-				Utils.alertTxBuildException(t, ergSpent, tokenList, id -> tokenInfo.get(id.toString()).name());
-				cf.completeExceptionally(t);
+				Utils.alertTxBuildException(t, totalErgNeeded, tokenList, id -> {
+					TokenSummary info = tokenInfo.get(id.toString());
+					return info == null ? id.toString() : info.name();
+				});
+				cf.complete(null);
 			}).newThread();
 			return null;
 		});

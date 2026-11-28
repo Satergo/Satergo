@@ -131,21 +131,36 @@ public class EmbeddedNode {
 	private void scheduleRepeatingTasks() {
 		scheduler = Executors.newScheduledThreadPool(0);
 		scheduler.scheduleAtFixedRate(() -> {
-			ErgoNodeAccess.Status status = nodeAccess.getStatus();
-			int networkHeight = status.networkHeight() == 0
-					? ErgoInterface.getNetworkBlockHeight(info.networkType())
-					: status.networkHeight();
-			Platform.runLater(() -> {
-				nodeHeaderHeight.set(status.headerHeight());
-				nodeBlockHeight.set(status.blockHeight());
-				networkBlockHeight.set(networkHeight);
-				peerCount.set(status.peerCount());
-				nodeSyncProgress.set((double) status.blockHeight() / (double) networkHeight);
-				nodeHeaderSyncProgress.set((double) status.headerHeight() / (double) networkHeight);
-				headersSynced.set(Math.abs(status.networkHeight() - status.headerHeight()) <= 5);
-			});
+			try {
+				ErgoNodeAccess.Status status = nodeAccess.getStatus();
+				int networkHeight = status.networkHeight() == 0
+						? ErgoInterface.getNetworkBlockHeight(info.networkType())
+						: status.networkHeight();
+				Platform.runLater(() -> {
+					nodeHeaderHeight.set(status.headerHeight());
+					nodeBlockHeight.set(status.blockHeight());
+					networkBlockHeight.set(networkHeight);
+					peerCount.set(status.peerCount());
+					if (networkHeight > 0) {
+						nodeSyncProgress.set((double) status.blockHeight() / (double) networkHeight);
+						nodeHeaderSyncProgress.set((double) status.headerHeight() / (double) networkHeight);
+					} else {
+						nodeSyncProgress.set(0);
+						nodeHeaderSyncProgress.set(0);
+					}
+					headersSynced.set(networkHeight > 0 && status.headerHeight() > 0 && Math.abs(networkHeight - status.headerHeight()) <= 5);
+				});
+			} catch (Throwable ignored) {
+				// Retry on next tick if node is still starting or temporarily unreachable
+			}
 		}, 10, 2, TimeUnit.SECONDS);
-		scheduler.scheduleAtFixedRate(this::checkForUpdate, 5, Duration.ofHours(4).toSeconds(), TimeUnit.SECONDS);
+		scheduler.scheduleAtFixedRate(() -> {
+			try {
+				checkForUpdate();
+			} catch (Throwable ignored) {
+				// Retry on next scheduled update check if network is temporarily unavailable
+			}
+		}, 5, Duration.ofHours(4).toSeconds(), TimeUnit.SECONDS);
 	}
 
 	private int[] lastVersionUpdateAlert = null;
@@ -264,7 +279,7 @@ public class EmbeddedNode {
 			command[i++] = "-c";
 			command[i] = confFile.getFileName().toString();
 			System.out.println("running node with command: " + Arrays.toString(command));
-			process = new ProcessBuilder().command(command).directory(nodeDirectory.toFile()).start();
+			process = new ProcessBuilder().command(command).directory(nodeDirectory.toFile()).redirectErrorStream(true).start();
 			scheduleRepeatingTasks();
 			startedTime = System.currentTimeMillis();
 		} catch (IOException ex) {
@@ -310,8 +325,10 @@ public class EmbeddedNode {
 	}
 
 	public void stop() {
-		process.destroy();
-		scheduler.shutdown();
+		if (process != null)
+			process.destroy();
+		if (scheduler != null)
+			scheduler.shutdown();
 	}
 	
 	public void waitForExit() {

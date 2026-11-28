@@ -66,4 +66,15 @@ public class SettingsCtrl implements Initializable, WalletTab {
 		language.setConverter(Translations.Entry.TO_NAME_CONVERTER);
 		requirePasswordForSending.selectedProperty().bindBidirectional(Main.programData().requirePasswordForSending);
 	}
+
+	@Override
+	public void dispose() {
+		showPrice.selectedProperty().unbindBidirectional(Main.programData().showPrice);
+		priceSource.valueProperty().unbindBidirectional(Main.programData().priceSource);
+		priceCurrency.valueProperty().unbindBidirectional(Main.programData().priceCurrency);
+		themeImage.imageProperty().unbind();
+		theme.textProperty().unbind();
+		theme.focusTraversableProperty().unbind();
+		requirePasswordForSending.selectedProperty().unbindBidirectional(Main.programData().requirePasswordForSending);
+	}
 }

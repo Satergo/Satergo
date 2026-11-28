@@ -26,7 +26,7 @@ import javafx.util.Pair;
 import scorex.crypto.hash.Blake2b256;
 
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.*;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -53,30 +53,26 @@ public class NodeOverviewCtrl implements Initializable, WalletTab {
 	@FXML private Menu logLevelMenu;
 
 	public void transferLog() {
-		new Thread(() -> {
+		Thread thread = new Thread(() -> {
 			try {
-				InputStream stdout = Main.node.standardOutput(), stderr = Main.node.standardError();
-				byte[] buffer = new byte[8192];
-				while (true) {
-					int read = stdout.read(buffer, 0, 8192);
+				InputStreamReader reader = new InputStreamReader(Main.node.standardOutput(), StandardCharsets.UTF_8);
+				char[] buffer = new char[4096];
+				int read;
+				while ((read = reader.read(buffer, 0, buffer.length)) != -1) {
 					if (read > 0) {
-						String s = new String(buffer, 0, read, StandardCharsets.UTF_8);
-						Platform.runLater(() -> appendText(s));
-						Thread.sleep(10);
-					}
-					int errRead = stderr.read(buffer, 0, 8192);
-					if (errRead > 0) {
-						String s = new String(buffer, 0, errRead, StandardCharsets.UTF_8);
+						String s = new String(buffer, 0, read);
 						Platform.runLater(() -> appendText(s));
 					}
-					if (read < 0 && errRead < 0) break;
 				}
-			} catch (IOException | InterruptedException e) {
-				if (!e.getMessage().contains("Stream closed"))
-					Utils.alertUnexpectedException(e);
+			} catch (IOException e) {
+				String message = e.getMessage();
+				if (message == null || !message.contains("Stream closed"))
+					Platform.runLater(() -> Utils.alertUnexpectedException(e));
 				else System.out.println("[info] Node log stream closed");
 			}
-		}, "Node log transfer").start();
+		}, "Node log transfer");
+		thread.setDaemon(true);
+		thread.start();
 	}
 
 	@FXML
@@ -146,6 +142,16 @@ public class NodeOverviewCtrl implements Initializable, WalletTab {
 				Bindings.when(Main.node.nodeBlockHeight.lessThan(0)).then("?").otherwise(Main.node.nodeBlockHeight.asString()),
 				"/", Bindings.when(Main.node.networkBlockHeight.lessThan(0)).then("?").otherwise(Main.node.networkBlockHeight.asString())));
 		peers.textProperty().bind(Bindings.format(Main.lang("peers_d"), Main.node.peerCount));
+	}
+
+	@Override
+	public void dispose() {
+		networkType.textProperty().unbind();
+		headersNote.visibleProperty().unbind();
+		progress.progressProperty().unbind();
+		heightNodeAndNetwork.visibleProperty().unbind();
+		heightNodeAndNetwork.textProperty().unbind();
+		peers.textProperty().unbind();
 	}
 
 	public void logVersionUpdate(String latestVersion) {
@@ -249,7 +255,7 @@ public class NodeOverviewCtrl implements Initializable, WalletTab {
 			try {
 				HttpResponse<String> response = HTTP.send(Utils.httpRequestBuilder().uri(URI.create("https://icanhazip.com")).build(), HttpResponse.BodyHandlers.ofString());
 				if (response.statusCode() == 200) {
-					host.setText(response.body());
+					host.setText(response.body().strip());
 					return;
 				}
 			} catch (IOException | InterruptedException ignored) {
@@ -263,15 +269,15 @@ public class NodeOverviewCtrl implements Initializable, WalletTab {
 		Node applyButton = dialog.getDialogPane().lookupButton(ButtonType.APPLY);
 		port.textProperty().addListener((observable, oldValue, newValue) -> {
 			try {
-				Integer.parseInt(newValue);
-				applyButton.setDisable(false);
+				int portNum = Integer.parseInt(newValue.strip());
+				applyButton.setDisable(portNum < 1 || portNum > 65535);
 			} catch (NumberFormatException ex) {
 				applyButton.setDisable(true);
 			}
 		});
 		dialog.setResultConverter(t -> {
 			if (t == ButtonType.APPLY) {
-				return new Pair<>(host.getText(), Integer.parseInt(port.getText()));
+				return new Pair<>(host.getText().strip(), Integer.parseInt(port.getText().strip()));
 			}
 			return null;
 		});
@@ -359,8 +365,8 @@ public class NodeOverviewCtrl implements Initializable, WalletTab {
 				} else {
 					args.validate(Utils.getTotalSystemMemory());
 					Main.node.info = Main.node.info.withVMArguments(List.copyOf(args.arguments));
-					Main.node.writeInfo();
 				}
+				Main.node.writeInfo();
 				restartNeededNote.setVisible(true);
 				break;
 			} catch (IllegalArgumentException ex) {

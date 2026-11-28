@@ -42,6 +42,8 @@ public class SendOptionsCtrl implements Initializable {
 			candidates.getChildren().add(button);
 		});
 		changeAddress.getItems().addAll(addresses);
-		changeAddress.setValue(addresses.stream().filter(a -> a.value().equals(change)).findAny().orElseThrow());
+		if (!addresses.isEmpty()) {
+			changeAddress.setValue(addresses.stream().filter(a -> a.value().equals(change)).findAny().orElseGet(addresses::getFirst));
+		}
 	}
 }

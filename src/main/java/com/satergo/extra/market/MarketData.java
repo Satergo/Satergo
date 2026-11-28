@@ -27,7 +27,7 @@ public class MarketData {
 			List<TokenPrice> prices = fetchErgoDexTokenPrices();
 			Utils.runLaterOrNow(() -> tokenPrices.setAll(prices));
 		} catch (IOException | InterruptedException e) {
-			tokenPrices.clear();
+			Utils.runLaterOrNow(tokenPrices::clear);
 			throw e;
 		}
 	}
@@ -39,7 +39,7 @@ public class MarketData {
 
 	public BigDecimal ergPriceOfToken(String tokenId) {
 		BigDecimal tokensPerErg = tokensPerErg(tokenId);
-		return tokensPerErg == null ? null : BigDecimal.ONE.divide(tokensPerErg, new MathContext(9, RoundingMode.HALF_EVEN));
+		return (tokensPerErg == null || tokensPerErg.compareTo(BigDecimal.ZERO) == 0) ? null : BigDecimal.ONE.divide(tokensPerErg, new MathContext(9, RoundingMode.HALF_EVEN));
 	}
 
 

@@ -10,6 +10,8 @@ import com.satergo.extra.SimpleTask;
 import com.satergo.extra.dialog.MoveStyle;
 import com.satergo.extra.dialog.SatPromptDialog;
 import com.satergo.extra.dialog.SatVoidDialog;
+import com.satergo.extra.market.PriceCurrency;
+import com.satergo.extra.market.PriceSource;
 import com.satergo.keystore.WalletKey;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
@@ -29,6 +31,7 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Pane;
 import javafx.util.Pair;
 import javafx.util.StringConverter;
+import javafx.util.Subscription;
 import org.ergoplatform.appkit.Address;
 import org.ergoplatform.appkit.NetworkType;
 import org.ergoplatform.appkit.SignedTransaction;
@@ -39,6 +42,7 @@ import java.math.RoundingMode;
 import java.net.ConnectException;
 import java.net.URL;
 import java.text.DecimalFormat;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.ResourceBundle;
 import java.util.concurrent.*;
@@ -52,8 +56,13 @@ public class WalletCtrl implements Initializable {
 		return thread;
 	});
 
+	private final ArrayList<Runnable> cleanups = new ArrayList<>();
+
 	public void cancelRepeatingTasks() {
 		scheduler.shutdownNow();
+		cleanups.forEach(Runnable::run);
+		cleanups.clear();
+		tabs.values().forEach(p -> p.getValue().dispose());
 	}
 
 	private ChangeListener<Boolean> windowFocusListener;
@@ -162,7 +171,8 @@ public class WalletCtrl implements Initializable {
 		} catch (IOException e) {
 			offlineMode();
 		}
-		Main.programData().showPrice.subscribe(show -> updatePriceValue());
+		Subscription showPriceSub = Main.programData().showPrice.subscribe(show -> updatePriceValue());
+		cleanups.add(showPriceSub::unsubscribe);
 
 		tabs.put("home", Load.fxmlNodeAndController("/home.fxml"));
 		tabs.put("account", Load.fxmlNodeAndController("/account.fxml"));
@@ -183,15 +193,21 @@ public class WalletCtrl implements Initializable {
 
 		((ToggleButton) walletRoot.lookup("#" + initialTab)).setSelected(true);
 
-		Main.programData().priceSource.addListener((observable, oldValue, newValue) -> updatePriceValue());
-		Main.programData().priceCurrency.addListener((observable, oldValue, newValue) -> {
+		ChangeListener<PriceSource> priceSourceListener = (observable, oldValue, newValue) -> updatePriceValue();
+		Main.programData().priceSource.addListener(priceSourceListener);
+		cleanups.add(() -> Main.programData().priceSource.removeListener(priceSourceListener));
+		ChangeListener<PriceCurrency> priceCurrencyListener = (observable, oldValue, newValue) -> {
 			// Happens when the available currencies are changed. This listener gets called before the currency is selected.
 			if (newValue != null) updatePriceValue();
-		});
+		};
+		Main.programData().priceCurrency.addListener(priceCurrencyListener);
+		cleanups.add(() -> Main.programData().priceCurrency.removeListener(priceCurrencyListener));
 		scheduler.scheduleAtFixedRate(this::updatePriceValue, 50, 60, TimeUnit.SECONDS);
 		scheduler.scheduleAtFixedRate(() -> {
 			try {
-				Balance totalBalance = Main.get().getWallet().totalBalance();
+				Wallet wallet = Main.get().getWallet();
+				if (wallet == null) return;
+				Balance totalBalance = wallet.totalBalance();
 				Platform.runLater(() -> {
 					// This seems very unlikely but it appears to have happened
 					if (Main.get().getWallet() != null) {
@@ -202,19 +218,22 @@ public class WalletCtrl implements Initializable {
 			} catch (ConnectException e) {
 				Platform.runLater(this::offlineMode);
 			} catch (Exception e) {
-				Utils.alertUnexpectedException(e);
+				Platform.runLater(() -> Utils.alertUnexpectedException(e));
 			}
 		}, 60, 60, TimeUnit.SECONDS);
 
 		if (Main.get().getWallet().key() instanceof WalletKey.Local) {
-			Main.programData().requirePasswordForSending.addListener((observable, oldValue, newValue) -> {
-				WalletKey.Local key = (WalletKey.Local) Main.get().getWallet().key();
+			ChangeListener<Boolean> requirePasswordListener = (observable, oldValue, newValue) -> {
+				Wallet wallet = Main.get().getWallet();
+				if (wallet == null || !(wallet.key() instanceof WalletKey.Local key)) return;
 				if (!oldValue && newValue) {
 					key.setCaching(WalletKey.Local.Caching.TIMED);
 				} else if (!newValue) {
 					key.setCaching(WalletKey.Local.Caching.PERMANENT);
 				}
-			});
+			};
+			Main.programData().requirePasswordForSending.addListener(requirePasswordListener);
+			cleanups.add(() -> Main.programData().requirePasswordForSending.removeListener(requirePasswordListener));
 		}
 
 		Button show = new Button(ButtonType.YES.getText()), doNotShow = new Button(ButtonType.NO.getText());
@@ -227,7 +246,7 @@ public class WalletCtrl implements Initializable {
 		});
 		doNotShow.setOnAction(event -> ergoPayNotice.setVisible(false));
 		if (SystemProperties.packageType() == SystemProperties.PackageType.PORTABLE) walletRoot.sceneProperty().addListener((obs, old, scene) -> {
-			if (scene != null) {
+			if (scene != null && scene.getWindow() != null) {
 				scene.getWindow().focusedProperty().addListener(windowFocusListener = (observable, oldValue, focused) -> {
 					if (focused) {
 						String content = Clipboard.getSystemClipboard().getString();
@@ -243,7 +262,7 @@ public class WalletCtrl implements Initializable {
 						ergoPayNotice.setVisible(true);
 					}
 				});
-			} else {
+			} else if (old != null && old.getWindow() != null && windowFocusListener != null) {
 				old.getWindow().focusedProperty().removeListener(windowFocusListener);
 			}
 		});

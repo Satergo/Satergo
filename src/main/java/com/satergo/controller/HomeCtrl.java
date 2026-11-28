@@ -12,6 +12,7 @@ import com.satergo.keystore.WalletKey;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.IntegerBinding;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.value.ChangeListener;
 import javafx.collections.ListChangeListener;
 import javafx.collections.MapChangeListener;
 import javafx.event.ActionEvent;
@@ -54,6 +55,9 @@ public class HomeCtrl implements WalletTab, Initializable {
 	@FXML private HBox txIdContainer;
 	@FXML private LinkedHyperlink txLink;
 	@FXML private Button copyTxId;
+
+	private ChangeListener<BigDecimal> ergValueListener;
+	private ChangeListener<Number> nodeBlocksLeftListener;
 
 	@FXML
 	public void logout(ActionEvent e) {
@@ -119,23 +123,36 @@ public class HomeCtrl implements WalletTab, Initializable {
 		changeIndex = candidates.getFirst();
 		change = Main.get().getWallet().publicAddress(candidates.getFirst());
 		Main.get().getWallet().myAddresses.addListener((MapChangeListener<Integer, String>) change -> {
-			if (change.wasRemoved()) candidates.remove(change.getKey());
-			else if (change.wasAdded()) candidates.add(change.getKey());
+			if (change.wasRemoved() && !change.wasAdded()) {
+				candidates.remove(change.getKey());
+				if (Objects.equals(changeIndex, change.getKey()) && !Main.get().getWallet().myAddresses.isEmpty()) {
+					changeIndex = Main.get().getWallet().myAddresses.keySet().iterator().next();
+					this.change = Main.get().getWallet().publicAddress(changeIndex);
+				}
+			} else if (change.wasAdded() && !change.wasRemoved()) {
+				if (!candidates.contains(change.getKey()))
+					candidates.add(change.getKey());
+			}
 		});
 		disableTokens.set(Main.get().getWallet().lastKnownBalance.get() == null || Main.get().getWallet().lastKnownBalance.get().confirmedTokens().isEmpty());
 		Main.get().getWallet().lastKnownBalance.addListener((obs, old, bal) -> {
 			disableTokens.set(bal == null || bal.confirmedTokens().isEmpty());
 			updateInfo(bal);
 		});
-		Main.get().market.ergValue.addListener((obs, old, val) -> updateInfo(Main.get().getWallet().lastKnownBalance.get()));
+		ergValueListener = (obs, old, val) -> {
+			Wallet wallet = Main.get().getWallet();
+			if (wallet != null) updateInfo(wallet.lastKnownBalance.get());
+		};
+		Main.get().market.ergValue.addListener(ergValueListener);
 		updateInfo(Main.get().getWallet().lastKnownBalance.get());
 		info.visibleProperty().bind(Main.get().getWalletPage().offlineMode.not());
 		value.visibleProperty().bind(Main.programData().showPrice);
 		if (Main.programData().blockchainNodeKind.get().embedded) {
-			Main.node.nodeBlocksLeft.addListener((observable, oldValue, newValue) -> {
+			nodeBlocksLeftListener = (observable, oldValue, newValue) -> {
 				send.setDisable((int) newValue > 150);
 				nodeSyncNotice.setVisible((int) newValue > 150);
-			});
+			};
+			Main.node.nodeBlocksLeft.addListener(nodeBlocksLeftListener);
 		}
 
 		outputTabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.ALL_TABS);
@@ -155,64 +172,91 @@ public class HomeCtrl implements WalletTab, Initializable {
 	@FXML
 	public void send(ActionEvent event) {
 		send.setDisable(true);
-		Utils.createErgoClient().execute(ctx -> {
-			UnsignedTransactionBuilder txBuilder = ctx.newTxBuilder();
-			long erg = 0;
-			HashMap<ErgoId, String> tokenNames = new HashMap<>();
-			HashMap<ErgoId, ErgoToken> tokens = new HashMap<>();
-			ArrayList<OutBox> outBoxes = new ArrayList<>();
-			long fee;
-			try {
-				for (int i = 0; i < outputTabPane.getTabs().size(); i++) {
-					Tab tab = outputTabPane.getTabs().get(i);
-					TXOutputForm form = (TXOutputForm) tab.getContent();
-					OutBox outBox = form.createOutBox(txBuilder, i);
-					erg += outBox.getValue();
-					for (ErgoToken token : outBox.getTokens()) {
-						tokens.merge(token.getId(), token, (a, b) -> new ErgoToken(a.getId(), a.getValue() + b.getValue()));
-					}
-					outBoxes.add(outBox);
-					tokenNames.putAll(form.tokenNames());
-				}
-				fee = ((TXOutputForm) outputTabPane.getTabs().getFirst().getContent()).getFee();
-			} catch (TXOutputForm.InputDataException e) {
-				send.setDisable(false);
-				Utils.alert(Alert.AlertType.ERROR, e.getMessage());
-				return null;
-			}
-			List<Address> inputAddresses = candidates.stream().map(Main.get().getWallet()::publicAddress).toList();
-			long ergFinal = erg;
-			new SimpleTask<>(() -> ErgoInterface.createUnsignedTransaction(ctx, txBuilder, inputAddresses, outBoxes, List.copyOf(tokens.values()), fee, change))
-					.onSuccess(unsignedTx -> {
-						try {
-							SignedTransaction signedTx = Main.get().getWallet().key().sign(ctx, unsignedTx, candidates, changeIndex);
-							new SimpleTask<>(() -> Main.get().getWallet().transact(signedTx))
-									.onSuccess(transactionId -> {
-										send.setDisable(false);
-										txLink.setText(transactionId);
-										txLink.setUri(Utils.explorerTransactionUrl(transactionId));
-										copyTxId.setOnAction(e -> {
-											Utils.copyStringToClipboard(transactionId);
-											Utils.showTemporaryTooltip(copyTxId, new Tooltip(Main.lang("copied")), Utils.COPIED_TOOLTIP_MS);
-										});
-										txIdContainer.setVisible(true);
-									})
-									.onFail(ex -> {
-										send.setDisable(false);
-										Utils.alertUnexpectedException(ex);
-									})
-									.newThread();
-						} catch (WalletKey.Failure e) {
-							send.setDisable(false);
+		try {
+			Utils.createErgoClient().execute(ctx -> {
+				UnsignedTransactionBuilder txBuilder = ctx.newTxBuilder();
+				long erg = 0;
+				HashMap<ErgoId, String> tokenNames = new HashMap<>();
+				HashMap<ErgoId, ErgoToken> tokens = new HashMap<>();
+				ArrayList<OutBox> outBoxes = new ArrayList<>();
+				long fee;
+				long totalErgNeeded;
+				try {
+					for (int i = 0; i < outputTabPane.getTabs().size(); i++) {
+						Tab tab = outputTabPane.getTabs().get(i);
+						TXOutputForm form = (TXOutputForm) tab.getContent();
+						OutBox outBox = form.createOutBox(txBuilder, i);
+						erg = Math.addExact(erg, outBox.getValue());
+						for (ErgoToken token : outBox.getTokens()) {
+							tokens.merge(token.getId(), token, (a, b) -> new ErgoToken(a.getId(), Math.addExact(a.getValue(), b.getValue())));
 						}
-					})
-					.onFail(e -> {
-						send.setDisable(false);
-						Utils.alertTxBuildException(e, ergFinal, tokens.values(), tokenNames::get);
-					})
-					.newThread();
-			return null;
-		});
+						outBoxes.add(outBox);
+						tokenNames.putAll(form.tokenNames());
+					}
+					fee = ((TXOutputForm) outputTabPane.getTabs().getFirst().getContent()).getFee();
+					totalErgNeeded = Math.addExact(erg, fee);
+				} catch (TXOutputForm.InputDataException e) {
+					send.setDisable(false);
+					Utils.alert(Alert.AlertType.ERROR, e.getMessage());
+					return null;
+				} catch (ArithmeticException e) {
+					send.setDisable(false);
+					Utils.alert(Alert.AlertType.ERROR, Main.lang("amountInvalid"));
+					return null;
+				}
+				List<Address> inputAddresses = candidates.stream().map(Main.get().getWallet()::publicAddress).toList();
+				new SimpleTask<>(() -> ErgoInterface.createUnsignedTransaction(ctx, txBuilder, inputAddresses, outBoxes, List.copyOf(tokens.values()), fee, change))
+						.onSuccess(unsignedTx -> {
+							try {
+								SignedTransaction signedTx = Main.get().getWallet().key().sign(ctx, unsignedTx, candidates, changeIndex);
+								if (signedTx == null) {
+									send.setDisable(false);
+									return;
+								}
+								new SimpleTask<>(() -> Main.get().getWallet().transact(signedTx))
+										.onSuccess(transactionId -> {
+											send.setDisable(false);
+											txLink.setText(transactionId);
+											txLink.setUri(Utils.explorerTransactionUrl(transactionId));
+											copyTxId.setOnAction(e -> {
+												Utils.copyStringToClipboard(transactionId);
+												Utils.showTemporaryTooltip(copyTxId, new Tooltip(Main.lang("copied")), Utils.COPIED_TOOLTIP_MS);
+											});
+											txIdContainer.setVisible(true);
+										})
+										.onFail(ex -> {
+											send.setDisable(false);
+											Utils.alertUnexpectedException(ex);
+										})
+										.newThread();
+							} catch (WalletKey.Failure e) {
+								send.setDisable(false);
+							}
+						})
+						.onFail(e -> {
+							send.setDisable(false);
+							Utils.alertTxBuildException(e, totalErgNeeded, tokens.values(), tokenNames::get);
+						})
+						.newThread();
+				return null;
+			});
+		} catch (Exception e) {
+			send.setDisable(false);
+			Utils.alertUnexpectedException(e);
+		}
+	}
+
+	@Override
+	public void dispose() {
+		if (ergValueListener != null) {
+			Main.get().market.ergValue.removeListener(ergValueListener);
+			ergValueListener = null;
+		}
+		if (nodeBlocksLeftListener != null && Main.node != null) {
+			Main.node.nodeBlocksLeft.removeListener(nodeBlocksLeftListener);
+			nodeBlocksLeftListener = null;
+		}
+		value.visibleProperty().unbind();
 	}
 
 	private Tab createOutputTab(TXOutputForm form) {

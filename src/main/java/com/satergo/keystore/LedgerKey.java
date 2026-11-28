@@ -48,6 +48,7 @@ public class LedgerKey extends WalletKey {
 
 	private ErgoLedgerAppkit ergoLedgerAppkit;
 	private ExtendedPublicKey parentExtPubKey;
+	private LedgerFinder ledgerFinder;
 
 	private int productId;
 	private byte[] storedPublicKeyBytes;
@@ -64,7 +65,7 @@ public class LedgerKey extends WalletKey {
 		LedgerPrompt.Connect connectionPrompt = new LedgerPrompt.Connect(productId);
 		Utils.initDialog(connectionPrompt, Main.get().stage(), MoveStyle.FOLLOW_OWNER);
 		connectionPrompt.setOnShown(event -> {
-			LedgerFinder ledgerFinder = new LedgerFinder() {
+			ledgerFinder = new LedgerFinder() {
 				@Override
 				public void deviceFound(HidDevice hidDevice) {
 					Platform.runLater(() -> {
@@ -84,24 +85,44 @@ public class LedgerKey extends WalletKey {
 			ledgerFinder.startListener();
 		});
 		ergoLedgerAppkit = connectionPrompt.showForResult().orElse(null);
-		if (ergoLedgerAppkit == null)
-			throw new IllegalStateException();
+		if (ergoLedgerAppkit == null) {
+			close();
+			throw new WalletOpenException(Main.lang("ledger.noDeviceFound"));
+		}
 		try {
 			ergoLedgerAppkit.device.open();
 		} catch (Exception e) {
-			throw new WalletOpenException(Main.lang("ledger.failedToOpenConnection").formatted(e.getMessage()));
+			close();
+			throw new WalletOpenException(Main.lang("ledger.failedToOpenConnection_s").formatted(e.getMessage()));
 		}
 		if (!ergoLedgerAppkit.isAppOpen()) {
+			close();
 			throw new WalletOpenException(Main.lang("ledger.openAppFirst"));
 		}
 		LedgerPrompt.ExtPubKey prompt = new LedgerPrompt.ExtPubKey(ergoLedgerAppkit);
 		Utils.initDialog(prompt, Main.get().stage(), MoveStyle.FOLLOW_OWNER);
 		ExtendedPublicKey parentExtPubKey = prompt.showForResult().orElse(null);
-		if (parentExtPubKey == null)
+		if (parentExtPubKey == null) {
+			close();
 			throw new WalletOpenException(Main.lang("ledger.youDeniedTheRequest"));
-		if (!Arrays.equals(storedPublicKeyBytes, parentExtPubKey.keyBytes()))
+		}
+		if (!Arrays.equals(storedPublicKeyBytes, parentExtPubKey.keyBytes())) {
+			close();
 			throw new WalletOpenException(Main.lang("ledger.walletDoesNotBelong"));
+		}
 		this.parentExtPubKey = parentExtPubKey;
+	}
+
+	@Override
+	public void close() {
+		if (ledgerFinder != null) {
+			HidDevice device = ledgerFinder.getDevice();
+			if (device != null && device.isOpen()) {
+				device.close();
+			}
+			ledgerFinder.stopScanning();
+			ledgerFinder = null;
+		}
 	}
 
 	private void initStoredKeyBytes(byte[] storedKeyBytes) {
