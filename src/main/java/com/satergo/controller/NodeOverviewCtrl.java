@@ -26,7 +26,7 @@ import javafx.util.Pair;
 import scorex.crypto.hash.Blake2b256;
 
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.*;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -55,12 +55,12 @@ public class NodeOverviewCtrl implements Initializable, WalletTab {
 	public void transferLog() {
 		Thread thread = new Thread(() -> {
 			try {
-				InputStream stdout = Main.node.standardOutput();
-				byte[] buffer = new byte[8192];
+				InputStreamReader reader = new InputStreamReader(Main.node.standardOutput(), StandardCharsets.UTF_8);
+				char[] buffer = new char[4096];
 				int read;
-				while ((read = stdout.read(buffer, 0, buffer.length)) != -1) {
+				while ((read = reader.read(buffer, 0, buffer.length)) != -1) {
 					if (read > 0) {
-						String s = new String(buffer, 0, read, StandardCharsets.UTF_8);
+						String s = new String(buffer, 0, read);
 						Platform.runLater(() -> appendText(s));
 					}
 				}
