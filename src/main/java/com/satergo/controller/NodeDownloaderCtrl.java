@@ -104,7 +104,7 @@ public class NodeDownloaderCtrl implements SetupPage.WithoutExtra, Initializable
 	@FXML
 	public void continueSetup(ActionEvent e) {
 		if (Main.node != null && Main.node.isRunning()) return;
-		Main.programData().blockchainNodeKind.set(ProgramData.NodeKind.EMBEDDED_FULL_NODE);
+		Main.programData().blockchainNodeKind.set((nipopow || utxoSetSnapshot) ? ProgramData.NodeKind.EMBEDDED_LIGHT_NODE : ProgramData.NodeKind.EMBEDDED_FULL_NODE);
 		EmbeddedNodeInfo info = new EmbeddedNodeInfo(networkType.getValue(), nodeJar.getName(), EmbeddedNode.DEFAULT_LOG_LEVEL, "ergo.conf");
 		Main.programData().embeddedNodeInfo.set(nodeDirectory.toPath().resolve(EmbeddedNodeInfo.FILE_NAME));
 		try {

@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.function.Function;
@@ -109,7 +110,11 @@ public class ErgoInterface {
 		if (feeAmount < Parameters.MinFee) {
 			throw new IllegalArgumentException("fee cannot be less than MinFee (" + Parameters.MinFee + " nanoERG)");
 		}
-		List<InputBox> boxesToSpend = boxSelector(ctx, inputAddresses, outBoxes.stream().mapToLong(OutBox::getValue).sum(), totalTokens, feeAmount).loadTop();
+		long totalErg = 0;
+		for (OutBox outBox : outBoxes) {
+			totalErg = Math.addExact(totalErg, outBox.getValue());
+		}
+		List<InputBox> boxesToSpend = boxSelector(ctx, inputAddresses, totalErg, totalTokens, feeAmount).loadTop();
 		return txBuilder
 				.addInputs(boxesToSpend.toArray(new InputBox[0]))
 				.addOutputs(outBoxes.toArray(new OutBox[0]))
@@ -119,13 +124,65 @@ public class ErgoInterface {
 	}
 
 	private static final long MIN_VALUE_PER_BYTE = 360;
+	public static final int MAX_TOKENS_PER_BOX = 100;
+
 	public static OutBox buildWithMinimumBoxValue(OutBoxBuilder outBoxBuilder, int boxIndex) {
-		// Build a box with 0.001 to get the size that it would be
-		int boxSize = ((OutBoxImpl) outBoxBuilder.value(toNanoErg(new BigDecimal("0.001"))).build())
+		// Build a box with 0.0015 ERG (3-byte VLQ, above the max possible min box value) to measure its serialized size
+		int boxSize = ((OutBoxImpl) outBoxBuilder.value(toNanoErg(new BigDecimal("0.0015"))).build())
 				.getErgoBoxCandidate().toBox(ERG_ID, (short) boxIndex).bytes().length;
 		// Build a box with the calculated minimum ERG value
 		outBoxBuilder.value(boxSize * MIN_VALUE_PER_BYTE);
 		return outBoxBuilder.build();
+	}
+
+	public static long minimumErgForTokens(UnsignedTransactionBuilder txBuilder, Address recipient, ErgoToken[] tokens) {
+		if (tokens.length == 0) {
+			OutBoxBuilder outBoxBuilder = txBuilder.outBoxBuilder().contract(recipient.toErgoContract());
+			return buildWithMinimumBoxValue(outBoxBuilder, 0).getValue();
+		}
+		long totalMinErg = 0;
+		int boxIndex = 0;
+		for (int i = 0; i < tokens.length; i += MAX_TOKENS_PER_BOX) {
+			int end = Math.min(i + MAX_TOKENS_PER_BOX, tokens.length);
+			ErgoToken[] chunk = Arrays.copyOfRange(tokens, i, end);
+			OutBoxBuilder outBoxBuilder = txBuilder.outBoxBuilder()
+					.contract(recipient.toErgoContract())
+					.tokens(chunk);
+			totalMinErg = Math.addExact(totalMinErg, buildWithMinimumBoxValue(outBoxBuilder, boxIndex++).getValue());
+		}
+		return totalMinErg;
+	}
+
+	public static List<OutBox> buildBoxesWithTokens(UnsignedTransactionBuilder txBuilder, Address recipient, long totalErg, ErgoToken[] tokens) {
+		if (tokens.length <= MAX_TOKENS_PER_BOX) {
+			OutBoxBuilder outBoxBuilder = txBuilder.outBoxBuilder()
+					.contract(recipient.toErgoContract())
+					.value(totalErg);
+			if (tokens.length > 0)
+				outBoxBuilder.tokens(tokens);
+			return List.of(outBoxBuilder.build());
+		}
+		ArrayList<OutBox> outBoxes = new ArrayList<>();
+		long remainingErg = totalErg;
+		int boxIndex = 0;
+		for (int i = 0; i < tokens.length; i += MAX_TOKENS_PER_BOX) {
+			int end = Math.min(i + MAX_TOKENS_PER_BOX, tokens.length);
+			ErgoToken[] chunk = Arrays.copyOfRange(tokens, i, end);
+			OutBoxBuilder outBoxBuilder = txBuilder.outBoxBuilder()
+					.contract(recipient.toErgoContract())
+					.tokens(chunk);
+			if (end < tokens.length) {
+				OutBox box = buildWithMinimumBoxValue(outBoxBuilder, boxIndex++);
+				remainingErg -= box.getValue();
+				outBoxes.add(box);
+			} else {
+				if (remainingErg <= 0) {
+					throw new IllegalArgumentException("Not enough ERG to distribute tokens across output boxes");
+				}
+				outBoxes.add(outBoxBuilder.value(remainingErg).build());
+			}
+		}
+		return outBoxes;
 	}
 
 	public static JsonObject getTokenItem(NetworkType networkType, ErgoId tokenId) {
@@ -154,7 +211,7 @@ public class ErgoInterface {
 	public static final int DEMURRAGE_EVERY = 1051200;
 	public static OptionalInt getOldestUTXOCreationHeight(Address address) {
 		HttpRequest request = Utils.httpRequestBuilder().uri(URI.create(getExplorerUrl(address.getNetworkType()))
-				.resolve("/api/v1/boxes/unspent/byAddress/" + address + "?limit=1&sortDirection=desc")).build();
+				.resolve("/api/v1/boxes/unspent/byAddress/" + address + "?limit=1&sortDirection=asc")).build();
 		try {
 			JsonObject body = JsonParser.object().from(HTTP.send(request, ofString()).body());
 			JsonArray items = body.getArray("items");
@@ -166,7 +223,7 @@ public class ErgoInterface {
 	}
 
 	public static int getNetworkHeight() {
-		HttpRequest request = Utils.httpRequestBuilder().uri(URI.create("https://api.ergoplatform.com/api/v1/blocks?limit=1")).build();
+		HttpRequest request = Utils.httpRequestBuilder().uri(URI.create(getExplorerUrl(NetworkType.MAINNET)).resolve("/api/v1/blocks?limit=1")).build();
 		try {
 			JsonObject body = JsonParser.object().from(HTTP.send(request, ofString()).body());
 			return body.getArray("items").getObject(0).getInt("height");
@@ -189,7 +246,7 @@ public class ErgoInterface {
 	}
 
 	public static long longTokenAmount(BigDecimal fullTokenAmount, int decimals) {
-		return fullTokenAmount.movePointRight(decimals).longValue();
+		return fullTokenAmount.movePointRight(decimals).longValueExact();
 	}
 
 	public static BigDecimal fullTokenAmount(long longTokenAmount, Integer decimals) {

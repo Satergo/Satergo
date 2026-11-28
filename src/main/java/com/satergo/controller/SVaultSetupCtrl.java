@@ -105,7 +105,7 @@ public class SVaultSetupCtrl implements SetupPage.WithoutExtra, Initializable {
 			SVaultPrompt.ExtPubKey prompt = new SVaultPrompt.ExtPubKey(svaultComm);
 			Utils.initDialog(prompt, root.getScene().getWindow());
 			prompt.showForResult().ifPresent(parentExtPubKey -> {
-				Path path = Utils.fileChooserSave(Main.get().stage(), Main.lang("locationToSaveTo"), Main.programData().lastWalletDirectory.get(), walletName.getText() + "." + Wallet.FILE_EXTENSION, Wallet.extensionFilter());
+				Path path = Utils.fileChooserSave(Main.get().stage(), Main.lang("locationToSaveTo"), Utils.getLastWalletDir(), walletName.getText() + "." + Wallet.FILE_EXTENSION, Wallet.extensionFilter());
 				if (path == null) return;
 				char[] pass = password.getText().toCharArray();
 				SVaultKey key = SVaultKey.create(parentExtPubKey, svaultComm, pass, Wallet.F2_ENCRYPTION);

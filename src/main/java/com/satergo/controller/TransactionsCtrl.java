@@ -131,10 +131,10 @@ public class TransactionsCtrl implements Initializable, WalletTab {
 				if (minDate != null && tx.getTimestamp() < minDate) return false;
 				if (maxDate != null && tx.getTimestamp() > maxDate) return false;
 				if (searchQuery != null) {
-					boolean idMatches = tx.getId().equals(searchQuery);
+					boolean idMatches = searchQuery.equals(tx.getId());
 					if (!idMatches) {
-						if (tx.getInputs().stream().noneMatch(input -> input.getAddress().equals(searchQuery))
-							&& tx.getOutputs().stream().noneMatch(output -> output.getAddress().equals(searchQuery)))
+						if (tx.getInputs().stream().noneMatch(input -> searchQuery.equals(input.getAddress()))
+							&& tx.getOutputs().stream().noneMatch(output -> searchQuery.equals(output.getAddress())))
 							return false;
 					}
 				}
@@ -164,10 +164,12 @@ public class TransactionsCtrl implements Initializable, WalletTab {
 			return Main.get().getWallet().addressStream().parallel()
 					.map(address -> {
 						try {
-							return api.getApiV1AddressesP1Transactions(address.toString(), 0, 500, false)
-									.execute()
-									.body()
-									.getItems();
+							var response = api.getApiV1AddressesP1Transactions(address.toString(), 0, 500, false).execute();
+							var body = response.body();
+							if (!response.isSuccessful() || body == null) {
+								throw new IOException("Explorer request failed with HTTP " + response.code());
+							}
+							return body.getItems();
 						} catch (IOException e) {
 							throw new RuntimeException(e);
 						}

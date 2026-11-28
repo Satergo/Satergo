@@ -103,9 +103,10 @@ public final class Wallet {
 			return addressStream().parallel().map(address -> ErgoInterface.getBalance(Main.programData().nodeNetworkType.get(), address))
 					.reduce(Balance::combine).orElseThrow();
 		} catch (RuntimeException e) {
-			if (e.getCause() instanceof ConnectException ce)
+			Throwable cause = e.getCause();
+			if (cause instanceof ConnectException ce)
 				throw ce;
-			if (e.getCause().getCause() instanceof ConnectException ce)
+			if (cause != null && cause.getCause() instanceof ConnectException ce)
 				throw ce;
 			throw e;
 		}

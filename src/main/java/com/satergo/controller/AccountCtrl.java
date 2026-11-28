@@ -49,7 +49,6 @@ import java.net.URL;
 import java.nio.file.Path;
 import java.text.DecimalFormat;
 import java.util.Map;
-import java.util.Objects;
 import java.util.ResourceBundle;
 import java.util.function.Consumer;
 
@@ -62,6 +61,8 @@ public class AccountCtrl implements Initializable, WalletTab {
 	@FXML private ImageView qrCodeImage;
 	@FXML private Hyperlink saveQrCode;
 	@FXML private ComboBox<Integer> qrCodeAddress;
+
+	private InvalidationListener tokenPricesListener;
 
 	private void retrieveSeed() {
 		WalletKey.Local key = (WalletKey.Local) Main.get().getWallet().key();
@@ -162,7 +163,7 @@ public class AccountCtrl implements Initializable, WalletTab {
 	@FXML
 	public void addAddress(ActionEvent e) {
 		int nextIndex = Main.get().getWallet().nextAddressIndex();
-		SatPromptDialog<Pair<Integer, String>> dialog = new SatPromptDialog<>();
+		SatPromptDialog<Pair<String, String>> dialog = new SatPromptDialog<>();
 		Utils.initDialog(dialog, Main.get().stage(), MoveStyle.FOLLOW_OWNER);
 		dialog.setTitle(Main.lang("addAddress"));
 		dialog.setHeaderText(null);
@@ -175,21 +176,31 @@ public class AccountCtrl implements Initializable, WalletTab {
 		dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
 		dialog.setResultConverter(t -> {
 			if (t == ButtonType.OK) {
-				return new Pair<>(content.index.getText().isBlank() ? null : Integer.parseInt(content.index.getText()), content.name.getText());
+				return new Pair<>(content.index.getText(), content.name.getText());
 			}
 			return null;
 		});
-		Pair<Integer, String> result = dialog.showForResult().orElse(null);
+		Pair<String, String> result = dialog.showForResult().orElse(null);
 		if (result == null) return;
-		if (Main.get().getWallet().myAddresses.containsKey(result.getKey())) {
-			Utils.alert(Alert.AlertType.ERROR, Main.lang("anAddressWithThisIndexAlreadyExists"));
-			return;
+		int index;
+		if (result.getKey().isBlank()) {
+			index = nextIndex;
+		} else {
+			try {
+				index = Integer.parseInt(result.getKey().strip());
+			} catch (NumberFormatException ex) {
+				Utils.alert(Alert.AlertType.ERROR, Main.lang("invalidAddressIndex"));
+				return;
+			}
 		}
-		if (result.getKey() < 0) {
+		if (index < 0) {
 			Utils.alert(Alert.AlertType.ERROR, Main.lang("invalidAddressIndex"));
 			return;
 		}
-		int index = Objects.requireNonNullElse(result.getKey(), nextIndex);
+		if (Main.get().getWallet().myAddresses.containsKey(index)) {
+			Utils.alert(Alert.AlertType.ERROR, Main.lang("anAddressWithThisIndexAlreadyExists"));
+			return;
+		}
 		Main.get().getWallet().myAddresses.put(index, result.getValue());
 	}
 
@@ -329,19 +340,32 @@ public class AccountCtrl implements Initializable, WalletTab {
 				tokens.getChildren().add(tokenLine);
 			}
 		});
-		Main.get().market.tokenPrices.addListener((InvalidationListener) obs -> {
+		tokenPricesListener = obs -> {
 			for (Node child : tokens.getChildren()) {
 				((TokenLine) child).showPrice(Main.get().market);
 			}
-		});
+		};
+		Main.get().market.tokenPrices.addListener(tokenPricesListener);
 		updateAddresses();
 		qrCodeAddress.getItems().addAll(Main.get().getWallet().myAddresses.keySet());
 		qrCodeAddress.setValue(0);
 
 		Main.get().getWallet().myAddresses.addListener((MapChangeListener<Integer, String>) change -> {
+			Integer previousSelection = qrCodeAddress.getValue();
 			updateAddresses();
 			qrCodeAddress.getItems().setAll(Main.get().getWallet().myAddresses.keySet());
-			qrCodeAddress.setValue(Main.get().getWallet().myAddresses.size() - 1);
+			Integer nextSelection;
+			if (change.wasAdded() && !change.wasRemoved()) {
+				nextSelection = change.getKey();
+			} else if (previousSelection != null && Main.get().getWallet().myAddresses.containsKey(previousSelection)) {
+				nextSelection = previousSelection;
+			} else {
+				nextSelection = Main.get().getWallet().myAddresses.isEmpty() ? null : Main.get().getWallet().myAddresses.keySet().iterator().next();
+			}
+			if (change.wasAdded() && change.wasRemoved()) {
+				qrCodeAddress.setValue(null);
+			}
+			qrCodeAddress.setValue(nextSelection);
 		});
 
 		qrCodeAddress.setConverter(Utils.indexToAddressLabelConverter(Main.get().getWallet()));
@@ -363,6 +387,14 @@ public class AccountCtrl implements Initializable, WalletTab {
 			qrCode(Main.get().getWallet().publicAddress(0).toString());
 		} catch (WriterException e) {
 			throw new RuntimeException(e);
+		}
+	}
+
+	@Override
+	public void dispose() {
+		if (tokenPricesListener != null) {
+			Main.get().market.tokenPrices.removeListener(tokenPricesListener);
+			tokenPricesListener = null;
 		}
 	}
 

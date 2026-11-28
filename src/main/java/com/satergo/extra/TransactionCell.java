@@ -153,10 +153,10 @@ public class TransactionCell extends BorderPane implements Initializable {
 			String name = getName.apply(asset), id = getId.apply(asset);
 			BigDecimal amount = getAmount.apply(asset);
 
-			String nameForLabel = name.isBlank() ? Main.lang("unnamed_parentheses") : name;
+			String nameForLabel = (name == null || name.isBlank()) ? Main.lang("unnamed_parentheses") : name;
 			Label label = new Label(nameForLabel + ": " + (showPlus && amount.compareTo(BigDecimal.ZERO) > 0 ? "+" : "") + amount.toPlainString());
 			label.setContextMenu(new ContextMenu(
-					Utils.menuItemWithAction(Main.lang("copyName"), _ -> Utils.copyStringToClipboard(name)),
+					Utils.menuItemWithAction(Main.lang("copyName"), _ -> Utils.copyStringToClipboard(name == null ? "" : name)),
 					Utils.menuItemWithAction(Main.lang("copyTokenId"), _ -> Utils.copyStringToClipboard(id)),
 					Utils.menuItemWithAction(Main.lang("copyAmount"), _ -> Utils.copyStringToClipboard(amount.toPlainString()))
 			));

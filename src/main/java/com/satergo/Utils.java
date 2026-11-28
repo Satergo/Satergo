@@ -395,8 +395,16 @@ public class Utils {
 			alert(Alert.AlertType.ERROR, Main.lang("youDoNotHaveEnoughErg_s_moreNeeded").formatted(FormatNumber.ergExact(ErgoInterface.toFullErg(amountNanoErg - ex.balanceFound))));
 		} else if (t instanceof InputBoxesSelectionException.NotEnoughTokensException ex) {
 			String tokensString = tokens.stream()
-					.filter(token -> token.getValue() > ex.tokenBalances.get(token.getId().toString()))
-					.map(ErgoToken::getId).map(getTokenName).map(name -> '"' + name + '"').collect(Collectors.joining(", "));
+					.filter(token -> {
+						Long found = ex.tokenBalances.get(token.getId().toString());
+						return token.getValue() > (found == null ? 0L : found);
+					})
+					.map(ErgoToken::getId)
+					.map(id -> {
+						String name = getTokenName.apply(id);
+						return '"' + (name == null ? id.toString() : name) + '"';
+					})
+					.collect(Collectors.joining(", "));
 			alert(Alert.AlertType.ERROR, Main.lang("youDoNotHaveEnoughOf_s").formatted(tokensString));
 		} else if (t != null) {
 			alertUnexpectedException(t);
@@ -465,7 +473,7 @@ public class Utils {
 	 * Consumes the stream parameter and combines every instance of {@link ErgoToken} that refers to the same token into one instance by summing them.
 	 */
 	public static Collection<ErgoToken> foldErgoTokens(Stream<ErgoToken> stream) {
-		return stream.collect(Collectors.toMap(ErgoToken::getId, Function.identity(), (a, b) -> new ErgoToken(a.getId(), a.getValue() + b.getValue())))
+		return stream.collect(Collectors.toMap(ErgoToken::getId, Function.identity(), (a, b) -> new ErgoToken(a.getId(), Math.addExact(a.getValue(), b.getValue()))))
 				.values();
 	}
 

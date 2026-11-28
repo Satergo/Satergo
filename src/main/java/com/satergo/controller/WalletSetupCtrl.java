@@ -2,6 +2,7 @@ package com.satergo.controller;
 
 import com.satergo.*;
 import com.satergo.extra.IncorrectPasswordException;
+import com.satergo.extra.UnsupportedFormatVersionException;
 import com.satergo.keystore.WalletKey;
 import javafx.event.ActionEvent;
 import javafx.fxml.FXML;
@@ -62,6 +63,8 @@ public class WalletSetupCtrl implements Initializable, SetupPage.WithExtra, Setu
 				Utils.alertIncorrectPassword();
 			} catch (WalletKey.WalletOpenException ex) {
 				Utils.alert(Alert.AlertType.ERROR, ex.getMessage());
+			} catch (UnsupportedFormatVersionException ex) {
+				Utils.alert(Alert.AlertType.ERROR, Main.lang("unsupportedWalletFormatVersion").formatted(ex.formatVersion));
 			}
 		}
 	}

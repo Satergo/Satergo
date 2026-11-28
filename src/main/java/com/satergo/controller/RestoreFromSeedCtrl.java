@@ -2,10 +2,12 @@ package com.satergo.controller;
 
 import com.satergo.*;
 import com.satergo.ergo.ErgoInterface;
+import com.satergo.extra.SimpleTask;
 import com.satergo.extra.dialog.MoveStyle;
 import com.satergo.extra.dialog.SatPromptDialog;
 import com.satergo.extra.dialog.SatVoidDialog;
 import info.debatty.java.stringsimilarity.NormalizedLevenshtein;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.event.ActionEvent;
 import javafx.fxml.FXML;
 import javafx.fxml.Initializable;
@@ -28,13 +30,19 @@ import scala.collection.JavaConverters;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.ResourceBundle;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 public class RestoreFromSeedCtrl implements SetupPage.WithoutExtra, Initializable {
+	private static final Set<Integer> VALID_WORD_COUNTS = Set.of(12, 15, 18, 21, 24);
 	@FXML private Parent root;
 	@FXML private TextArea seedPhrase;
 	@FXML private FlowPane suggestionContainer;
@@ -49,7 +57,7 @@ public class RestoreFromSeedCtrl implements SetupPage.WithoutExtra, Initializabl
 		WordList wordList = WordList.load("english").get();
 		allMnemonicWords = JavaConverters.seqAsJavaList(wordList.words());
 		seedPhrase.textProperty().addListener((observable, oldValue, newValue) -> {
-			String[] words = newValue.split(" ", -1);
+			String[] words = newValue.split("\\s", -1);
 			if (words.length == 0) return;
 			String last = words[words.length - 1];
 			suggestionContainer.getChildren().clear();
@@ -60,7 +68,14 @@ public class RestoreFromSeedCtrl implements SetupPage.WithoutExtra, Initializabl
 			matches.stream().limit(20).forEach(w -> {
 				Button button = new Button(w);
 				button.setOnAction(e -> {
-					String textWithoutLastWord = newValue.substring(0, Math.max(newValue.lastIndexOf(' '), 0));
+					int lastWhitespace = -1;
+					for (int i = newValue.length() - 1; i >= 0; i--) {
+						if (Character.isWhitespace(newValue.charAt(i))) {
+							lastWhitespace = i;
+							break;
+						}
+					}
+					String textWithoutLastWord = lastWhitespace == -1 ? "" : newValue.substring(0, lastWhitespace);
 					if (textWithoutLastWord.isEmpty()) seedPhrase.setText(w + " ");
 					else seedPhrase.setText(textWithoutLastWord + " " + w + " ");
 					seedPhrase.requestFocus();
@@ -83,10 +98,59 @@ public class RestoreFromSeedCtrl implements SetupPage.WithoutExtra, Initializabl
 		});
 	}
 
+	private boolean isValidBip39Checksum(String[] words) {
+		if (!VALID_WORD_COUNTS.contains(words.length))
+			return false;
+		int totalBits = words.length * 11;
+		int checksumBits = words.length / 3;
+		int entropyBits = totalBits - checksumBits;
+		byte[] entropy = new byte[entropyBits / 8];
+		int actualChecksum = 0;
+		int bitIndex = 0;
+		for (String word : words) {
+			int wordIndex = allMnemonicWords.indexOf(word);
+			if (wordIndex < 0)
+				return false;
+			for (int b = 10; b >= 0; b--) {
+				int bit = (wordIndex >>> b) & 1;
+				if (bitIndex < entropyBits) {
+					entropy[bitIndex / 8] |= (byte) (bit << (7 - (bitIndex % 8)));
+				} else {
+					actualChecksum = (actualChecksum << 1) | bit;
+				}
+				bitIndex++;
+			}
+		}
+		try {
+			byte[] hash = MessageDigest.getInstance("SHA-256").digest(entropy);
+			int expectedChecksum = (hash[0] & 0xFF) >>> (8 - checksumBits);
+			return actualChecksum == expectedChecksum;
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	private static boolean addressHasTransactions(DefaultApi api, Address address) throws IOException {
+		var response = api.getApiV1AddressesP1Transactions(address.toString(), 0, 1, true).execute();
+		var body = response.body();
+		if (!response.isSuccessful() || body == null) {
+			throw new IOException("Explorer request failed with HTTP " + response.code());
+		}
+		return body.getTotal() > 0;
+	}
+
 	@FXML
 	public void restore(ActionEvent e) {
-		String[] words = seedPhrase.getText().strip().split(" ");
-		// todo check word amount
+		String stripped = seedPhrase.getText().strip();
+		if (stripped.isEmpty()) {
+			Utils.alert(Alert.AlertType.ERROR, Main.lang("invalidSeedWordCount"));
+			return;
+		}
+		String[] words = stripped.split("\\s+");
+		if (!SystemProperties.rawSeedPhrase() && !VALID_WORD_COUNTS.contains(words.length)) {
+			Utils.alert(Alert.AlertType.ERROR, Main.lang("invalidSeedWordCount"));
+			return;
+		}
 		for (String word : words) {
 			if (!allMnemonicWords.contains(word)) {
 				NormalizedLevenshtein nl = new NormalizedLevenshtein();
@@ -100,9 +164,22 @@ public class RestoreFromSeedCtrl implements SetupPage.WithoutExtra, Initializabl
 				return;
 			}
 		}
+		if (!SystemProperties.rawSeedPhrase() && !isValidBip39Checksum(words)) {
+			SatPromptDialog<ButtonType> warning = new SatPromptDialog<>();
+			Utils.initDialog(warning, root.getScene().getWindow(), MoveStyle.FOLLOW_OWNER);
+			warning.setHeaderText(Main.lang("invalidSeedChecksum"));
+			ButtonType continueBtn = new ButtonType(Main.lang("continue"), ButtonBar.ButtonData.OK_DONE);
+			warning.getDialogPane().getButtonTypes().addAll(continueBtn, ButtonType.CANCEL);
+			if (warning.showForResult().orElse(null) != continueBtn)
+				return;
+		}
 		SecretString phrase = SecretString.create(SystemProperties.rawSeedPhrase() ? seedPhrase.getText() : String.join(" ", words));
 		Mnemonic mnemonic = Mnemonic.create(phrase, SecretString.create(extendedSeedPassphrase.getText()));
 
+		if (walletName.getText().isBlank()) {
+			Utils.alert(Alert.AlertType.ERROR, Main.lang("walletNameRequired"));
+			return;
+		}
 		if (walletPassword.getText().isBlank()) {
 			Utils.alert(Alert.AlertType.ERROR, Main.lang("passwordRequired"));
 			return;
@@ -124,8 +201,8 @@ public class RestoreFromSeedCtrl implements SetupPage.WithoutExtra, Initializabl
 			nonstandardDerivation = true;
 		} else if (!masterStandard.equals(masterNonstandard)) {
 			try {
-				boolean standardHas = api.getApiV1AddressesP1Transactions(masterStandard.toString(), 0, 1, true).execute().body().getTotal() > 0;
-				boolean nonstandardHas = api.getApiV1AddressesP1Transactions(masterNonstandard.toString(), 0, 1, true).execute().body().getTotal() > 0;
+				boolean standardHas = addressHasTransactions(api, masterStandard);
+				boolean nonstandardHas = addressHasTransactions(api, masterNonstandard);
 				if (standardHas && nonstandardHas) {
 					SatPromptDialog<Boolean> prompt = new SatPromptDialog<>();
 					Utils.initDialog(prompt, root.getScene().getWindow(), MoveStyle.FOLLOW_OWNER);
@@ -163,34 +240,55 @@ public class RestoreFromSeedCtrl implements SetupPage.WithoutExtra, Initializabl
 					nonstandardDerivation = false;
 				}
 			} catch (IOException ex) {
-				throw new RuntimeException(ex);
+				Utils.alertUnexpectedException(ex);
+				return;
 			}
 		}
 
 		Wallet wallet = Wallet.create(path, mnemonic, walletName.getText(), walletPassword.getText().toCharArray(), nonstandardDerivation);
 
-		// Search public addresses for transactions. If 2 unused addresses are found in a row, the search is cancelled.
-		// This differs from the BIP44 standard which defines the maximum gap size as 20, but that could take too much time with the current setup.
-		// TODO could be parallelized
-		ArrayList<Integer> foundAddresses = new ArrayList<>();
-		for (int index = 1, unused = 0;; index++) {
-			try {
+		SatVoidDialog loading = new SatVoidDialog();
+		Utils.initDialog(loading, Main.get().stage(), MoveStyle.FOLLOW_OWNER);
+		loading.setHeaderText(Main.lang("loading..."));
+		loading.show();
+		SimpleBooleanProperty canBeClosed = new SimpleBooleanProperty(false);
+		loading.setOnCloseRequest(event -> {
+			if (!canBeClosed.get())
+				event.consume();
+		});
+
+		// Search public addresses for transactions. If 2 unused addresses are found in a row, the search is stopped.
+		new SimpleTask<>(() -> {
+			ArrayList<Integer> foundAddresses = new ArrayList<>();
+			for (int index = 1, unused = 0;; index++) {
 				Address address = wallet.publicAddress(index);
-				boolean exists = api.getApiV1AddressesP1Transactions(address.toString(), 0, 1, true).execute().body().getTotal() > 0;
+				boolean exists = addressHasTransactions(api, address);
 				if (!exists) {
 					unused++;
 					if (unused == 2) break;
-				} else foundAddresses.add(index);
-			} catch (IOException ex) {
-				throw new RuntimeException(ex);
+				} else {
+					unused = 0;
+					foundAddresses.add(index);
+				}
 			}
-		}
-		for (int foundAddress : foundAddresses) {
-			wallet.myAddresses.put(foundAddress, Main.lang("restoredAddress_d").formatted(foundAddress));
-		}
-
-		Main.get().setWallet(wallet);
-		Main.get().displayWalletPage();
+			return foundAddresses;
+		}).onSuccess(foundAddresses -> {
+			canBeClosed.set(true);
+			loading.close();
+			if (!foundAddresses.isEmpty()) {
+				Map<Integer, String> restored = new LinkedHashMap<>();
+				for (int foundAddress : foundAddresses) {
+					restored.put(foundAddress, Main.lang("restoredAddress_d").formatted(foundAddress));
+				}
+				wallet.myAddresses.putAll(restored);
+			}
+			Main.get().setWallet(wallet);
+			Main.get().displayWalletPage();
+		}).onFail(ex -> {
+			canBeClosed.set(true);
+			loading.close();
+			Utils.alertUnexpectedException(ex);
+		}).newThread();
 	}
 
 	@FXML private Hyperlink showExtendedSeedPassphrase;

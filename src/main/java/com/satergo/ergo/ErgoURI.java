@@ -28,7 +28,13 @@ public class ErgoURI {
 		if (amount != null && amount.compareTo(BigDecimal.ZERO) < 0)
 			throw new IllegalArgumentException("negative amount");
 		this.amount = amount;
-		this.tokens = Collections.unmodifiableMap(tokens);
+		Objects.requireNonNull(tokens, "tokens");
+		for (Map.Entry<ErgoId, BigDecimal> entry : tokens.entrySet()) {
+			Objects.requireNonNull(entry.getKey(), "token id");
+			if (entry.getValue() == null || entry.getValue().compareTo(BigDecimal.ZERO) <= 0)
+				throw new IllegalArgumentException("token amount must be positive");
+		}
+		this.tokens = Collections.unmodifiableMap(new LinkedHashMap<>(tokens));
 		this.description = description;
 	}
 
@@ -53,19 +59,24 @@ public class ErgoURI {
 		LinkedHashMap<ErgoId, BigDecimal> tokens = new LinkedHashMap<>();
 		String description = null;
 		if (qMark != -1) {
-			String queryParams = content.substring(qMark);
-			String[] params = queryParams.split("&");
-			for (String param : params) {
-				String[] pair = param.split("=");
-				String key = URLDecoder.decode(pair[0], StandardCharsets.UTF_8),
-						value = URLDecoder.decode(pair[1], StandardCharsets.UTF_8);
-				if (key.equalsIgnoreCase("amount")) {
-					amount = new BigDecimal(value);
-				} else if (key.startsWith("token-")) {
-					ErgoId tokenId = ErgoId.create(key.substring(6));
-					tokens.put(tokenId, new BigDecimal(value));
-				} else if (key.equals("description")) {
-					description = value;
+			String queryParams = content.substring(qMark + 1);
+			if (!queryParams.isEmpty()) {
+				String[] params = queryParams.split("&");
+				for (String param : params) {
+					if (param.isEmpty()) continue;
+					String[] pair = param.split("=", 2);
+					if (pair.length != 2)
+						throw new IllegalArgumentException("malformed query parameter: " + param);
+					String key = URLDecoder.decode(pair[0], StandardCharsets.UTF_8),
+							value = URLDecoder.decode(pair[1], StandardCharsets.UTF_8);
+					if (key.equalsIgnoreCase("amount")) {
+						amount = new BigDecimal(value);
+					} else if (key.startsWith("token-")) {
+						ErgoId tokenId = ErgoId.create(key.substring(6));
+						tokens.put(tokenId, new BigDecimal(value));
+					} else if (key.equals("description")) {
+						description = value;
+					}
 				}
 			}
 		}

@@ -56,7 +56,8 @@ public class RemoteNodeSetupCtrl implements SetupPage.WithExtra, Initializable {
 						SatPromptDialog<ButtonType> dialog = new SatPromptDialog<>();
 						Utils.initDialog(dialog, Main.get().stage(), MoveStyle.FOLLOW_OWNER);
 						dialog.setTitle("Error");
-						dialog.getDialogPane().setContent(new Label(Main.lang("errorWhenTryingToConnectToNode").formatted(ex.getClass() == RuntimeException.class ? ex.getCause().getClass().getSimpleName() : ex.getClass().getSimpleName())));
+						Throwable displayEx = (ex.getClass() == RuntimeException.class && ex.getCause() != null) ? ex.getCause() : ex;
+						dialog.getDialogPane().setContent(new Label(Main.lang("errorWhenTryingToConnectToNode").formatted(displayEx.getClass().getSimpleName())));
 						ButtonType ignore = new ButtonType(Main.lang("ignore"), ButtonBar.ButtonData.FINISH);
 						dialog.getDialogPane().getButtonTypes().addAll(ignore, ButtonType.CANCEL);
 						dialog.showForResult().ifPresent(t -> {
